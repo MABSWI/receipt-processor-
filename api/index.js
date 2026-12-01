@@ -1,9 +1,11 @@
 import { waitUntil } from '@vercel/functions';
-import nodemailer from 'nodemailer';
 
 const REQUIRED_TWILIO_ENV = ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN'];
 const REQUIRED_VISION_ENV = ['XAI_API_KEY'];
-const REQUIRED_EMAIL_ENV = ['OUTLOOK_EMAIL', 'OUTLOOK_APP_PASSWORD', 'ACCOUNTING_EMAIL'];
+const REQUIRED_EMAIL_ENV = ['RESEND_API_KEY', 'ACCOUNTING_EMAIL'];
+
+// Resend's test sender; switch to 'Receipts <receipts@mabldgservice.com>' after the domain is verified on Resend.
+const RESEND_FROM = 'onboarding@resend.dev';
 
 const VISION_PROMPT = `Extract these fields from this receipt image and return only strict JSON (no markdown, no extra text) with exactly these keys:
 - "vendor": vendor or merchant name (string)
@@ -21,6 +23,7 @@ export default async function handler(req, res) {
     const body = req.body || {};
     console.log('Incoming Twilio webhook:', JSON.stringify(body, null, 2));
 
+    const receivedAt = new Date();
     const from = body.From || 'unknown';
     const mediaUrl = body.MediaUrl0;
     const numMedia = parseInt(body.NumMedia || '0', 10);
@@ -63,10 +66,10 @@ export default async function handler(req, res) {
     waitUntil(
       processVisionAndEmail({
         base64Image,
-        imageBuffer,
         contentType,
         from,
         messageSid,
+        receivedAt,
       }),
     );
 
@@ -80,15 +83,22 @@ export default async function handler(req, res) {
 
 async function processVisionAndEmail({
   base64Image,
-  imageBuffer,
   contentType,
   from,
   messageSid,
+  receivedAt,
 }) {
   try {
     const extractedData = await extractReceipt(base64Image, contentType);
     console.log('Extracted data:', extractedData);
-    await emailAccounting({ extractedData, imageBuffer, contentType, from, messageSid });
+    await emailAccounting({
+      extractedData,
+      base64Image,
+      contentType,
+      from,
+      messageSid,
+      receivedAt,
+    });
   } catch (error) {
     console.error('Error in vision/email processing:', error);
   }
@@ -160,7 +170,14 @@ function parseExtraction(text) {
   };
 }
 
-async function emailAccounting({ extractedData, imageBuffer, contentType, from, messageSid }) {
+async function emailAccounting({
+  extractedData,
+  base64Image,
+  contentType,
+  from,
+  messageSid,
+  receivedAt,
+}) {
   const missing = missingEnv(REQUIRED_EMAIL_ENV);
   if (missing.length > 0) {
     throw new Error(`Missing required env vars: ${missing.join(', ')}`);
@@ -170,8 +187,8 @@ async function emailAccounting({ extractedData, imageBuffer, contentType, from, 
   const total = extractedData.total ?? '';
   const date = extractedData.date || '';
   const category = extractedData.category || '';
+  const receivedLabel = formatReceivedAt(receivedAt);
   const subject = `Receipt: ${vendor} ${total} ${date}`.trim();
-  const jsonBlock = JSON.stringify(extractedData, null, 2);
 
   const text = [
     `Vendor: ${vendor}`,
@@ -179,39 +196,85 @@ async function emailAccounting({ extractedData, imageBuffer, contentType, from, 
     `Total: ${total}`,
     `Category: ${category}`,
     '',
-    `Sender: ${from}`,
+    `Sender phone number: ${from}`,
+    `Received: ${receivedLabel}`,
     `MessageSid: ${messageSid}`,
-    '',
-    'JSON:',
-    jsonBlock,
   ].join('\n');
 
-  const transporter = nodemailer.createTransport({
-    host: 'smtp.office365.com',
-    port: 587,
-    secure: false,
-    requireTLS: true,
-    auth: {
-      user: process.env.OUTLOOK_EMAIL,
-      pass: process.env.OUTLOOK_APP_PASSWORD,
+  const html = [
+    '<h2>Receipt</h2>',
+    '<p>',
+    `Vendor: ${escapeHtml(vendor)}<br>`,
+    `Date: ${escapeHtml(date)}<br>`,
+    `Total: ${escapeHtml(total)}<br>`,
+    `Category: ${escapeHtml(category)}`,
+    '</p>',
+    '<p>',
+    `Sender phone number: ${escapeHtml(from)}<br>`,
+    `Received: ${escapeHtml(receivedLabel)}<br>`,
+    `MessageSid: ${escapeHtml(messageSid)}`,
+    '</p>',
+  ].join('\n');
+
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+      'Content-Type': 'application/json',
     },
+    body: JSON.stringify({
+      from: RESEND_FROM,
+      to: [process.env.ACCOUNTING_EMAIL],
+      subject,
+      text,
+      html,
+      attachments: [
+        {
+          filename: filenameForContentType(contentType),
+          content: base64Image,
+        },
+      ],
+    }),
   });
 
-  await transporter.sendMail({
-    from: process.env.OUTLOOK_EMAIL,
-    to: process.env.ACCOUNTING_EMAIL,
-    subject,
-    text,
-    attachments: [
-      {
-        filename: filenameForContentType(contentType),
-        content: imageBuffer,
-        contentType,
-      },
-    ],
-  });
+  const bodyText = await response.text().catch(() => '');
+  let payload = null;
+  try {
+    payload = bodyText ? JSON.parse(bodyText) : null;
+  } catch {
+    payload = null;
+  }
 
-  console.log('Accounting email sent');
+  if (!response.ok) {
+    console.error('Resend error:', response.status, bodyText);
+    throw new Error(`Resend request failed: ${response.status}`);
+  }
+
+  console.log('Resend response status:', response.status, 'id:', payload?.id);
+}
+
+function formatReceivedAt(date) {
+  const instant = date instanceof Date ? date : new Date(date);
+  const iso = instant.toISOString();
+  const chicago = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chicago',
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+    timeZoneName: 'short',
+  }).format(instant);
+  return `${iso} (${chicago})`;
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
 }
 
 function filenameForContentType(contentType) {
