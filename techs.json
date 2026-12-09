@@ -1,0 +1,16 @@
+[
+  { "phone": "+12624438775", "name": "Kevin DeNicola", "role": "owner" },
+  { "phone": "+12623996948", "name": "Aj Rieck", "role": "field ops manager" },
+  { "phone": "+12629338340", "name": "Bill Iwaskiewicz", "role": "project coordinator" },
+  { "phone": "+12627197467", "name": "Caleb Cantrall", "role": "repair and maintenance tech" },
+  { "phone": "+16143000893", "name": "Cheryl", "role": "tech" },
+  { "phone": "+14144164504", "name": "Dan Lutes", "role": "tech" },
+  { "phone": "+14148030742", "name": "Louie Bach", "role": "tech" },
+  { "phone": "+17154122362", "name": "Nate Minton", "role": "tech" },
+  { "phone": "+19203728991", "name": "Nate Obright", "role": "tech" },
+  { "phone": "+12624900646", "name": "Ray-Madison Porter", "role": "tech" },
+  { "phone": "+12625470938", "name": "Tim Mechanic", "role": "tech" },
+  { "phone": "+17152817019", "name": "Todd Cooper", "role": "tech" },
+  { "phone": "+14145087766", "name": "Tony Landscape", "role": "tech" },
+  { "phone": "+16086584009", "name": "Jer Thao", "role": "tech" }
+]
